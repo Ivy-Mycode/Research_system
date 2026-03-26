@@ -22,7 +22,7 @@ def _build_tool_context(state: AgentState) -> str:
     if not history:
         return ""
     lines = []
-    for item in history[-20:]:
+    for item in history[-20:]:  # 只取最近 20 条工具调用记录，避免上下文过大，snippet是工具调用结果的前100字符摘要
         tc = item if isinstance(item, dict) else dict(item)
         snippet = tc.get("output", "")[:100].replace("\n", " ")
         lines.append(

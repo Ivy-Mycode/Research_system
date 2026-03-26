@@ -22,6 +22,7 @@ def _expand_env(value: Any) -> Any:
     if isinstance(value, str):
         return os.path.expandvars(value)
     if isinstance(value, dict):
+        #K保持原有的 dict 结构，但对每个 value 进行递归展开
         return {k: _expand_env(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_expand_env(item) for item in value]

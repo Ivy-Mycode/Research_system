@@ -44,7 +44,7 @@ async def controller_node(state: AgentState) -> dict:
             "ready_tasks": list(suspended_tasks.keys())
         }
 
-    try:
+    try:#render是根据模板生成系统提示词，call_llm调用大模型接口，解析用户意图决定下一步走调研流还是简单对话流
         system_prompt = render("controller")
         res = await call_llm(
             messages=[{"role": "user", "content": user_input}],
@@ -67,6 +67,3 @@ async def controller_node(state: AgentState) -> dict:
         return {
             "next_action": "complex_research"
         }
-
-
-

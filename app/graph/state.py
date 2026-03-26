@@ -9,7 +9,9 @@ class TaskNode(BaseModel):
     task_id: str
     description: str
     status: str = "pending"
+    #field(default_factory=list) 用于在 Pydantic 模型中定义一个字段的默认值为一个新的空列表。这样每个实例都会有自己的独立列表，避免了多个实例共享同一个列表导致的副作用问题。
     dependencies: List[str] = Field(default_factory=list)
+    #DAG全称有向无环图（Directed Acyclic Graph），是一种由节点和有向边组成的图结构，其中不存在从一个节点出发经过若干边又回到该节点的路径。DAG常用于表示任务调度、数据处理流程等场景，确保任务之间的依赖关系不会形成循环，从而保证执行的正确性和效率。
     result: Optional[str] = None
     error: Optional[str] = None
 
@@ -20,7 +22,10 @@ class ToolCall(TypedDict):
     arguments: str   # JSON 字符串
     output: str      # 截断后的工具输出
 
-
+#reducer: 用于将多个输入值合并成一个输出值。
+# 在状态管理中，reducer 通常用于处理状态更新逻辑，将新的状态与旧的状态进行合并或替换。
+# 通过定义不同的 reducer，可以实现各种复杂的状态更新策略，例如合并字典、拼接列表、取最后一个值等。
+# 这些 reducer 可以在并行 worker 同时更新状态时确保数据的一致性和正确性。
 def merge_dicts(left: Dict[str, Any], right: Dict[str, Any]) -> Dict[str, Any]:
     """通用 dict 合并 reducer：右侧覆盖左侧，用于并行 worker 写入。
     支持传入 {"__clear__": True, ...} 来清空旧状态。
@@ -29,9 +34,10 @@ def merge_dicts(left: Dict[str, Any], right: Dict[str, Any]) -> Dict[str, Any]:
         new_dict = dict(right)
         new_dict.pop("__clear__", None)
         return new_dict
+
     
-    merged = dict(left or {})
-    merged.update(right or {})
+    merged = dict(left or {})#创建一个新的字典，包含 left 的内容，如果 left 是 None 则使用一个空字典
+    merged.update(right or {})#将 right 的内容更新到 merged 中，如果 right 是 None 则使用一个空字典，这样就不会改变 merged 的内容
     return merged
 
 

@@ -61,7 +61,9 @@ async def _stream_chat_response(
     reply_holder: Optional[list] = None,
     trace_user_id: Optional[str] = None,
 ) -> AsyncGenerator[str, None]:
+    #创建异步消息队列
     queue: asyncio.Queue = asyncio.Queue()
+    #将队列与当前对话线程ID关联，方便图执行过程中不同节点推送消息到前端
     request.app.state.stream_queues[thread_id] = queue
 
     try:
@@ -87,6 +89,8 @@ async def _stream_chat_response(
         task_display = {}
         # 记录已推送出的工具调用索引，防止重复推送
         emitted_tool_indices = set()
+        #set()集合
+        #list[dict] = []是列表，里面的元素是字典类型。
         collected_tool_calls_for_evidence: list[dict] = []
         evidence_signatures: set[str] = set()
         graph_done = asyncio.Event()
@@ -213,6 +217,7 @@ async def _stream_chat_response(
                                 final_reply = node_output["final_report"]
 
             except Exception as e:
+                #logger.error()方法用于记录错误级别的日志信息，通常在捕获到异常时使用。它接受一个字符串消息和一个可选的exc_info参数。当exc_info=True时，日志记录器会将当前异常的堆栈跟踪信息包含在日志输出中，这对于调试非常有帮助。
                 logger.error(f"Graph run error: {e}", exc_info=True)
                 queue.put_nowait({"type": "error", "message": f"执行出错: {str(e)}"})
             finally:
