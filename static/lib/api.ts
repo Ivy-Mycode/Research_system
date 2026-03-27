@@ -1,4 +1,13 @@
-import type { AuthUser, BackendMessage, BackendThread, TokenResponse } from "@/lib/types";
+import type {
+  AuthUser,
+  BackendMessage,
+  BackendThread,
+  KnowledgeDeleteResponse,
+  KnowledgeReindexResponse,
+  KnowledgeSource,
+  KnowledgeUploadResponse,
+  TokenResponse,
+} from "@/lib/types";
 
 const TOKEN_KEY = "deep-researcher-auth-token";
 const USER_KEY = "deep-researcher-auth-user";
@@ -53,8 +62,9 @@ async function apiFetch<T>(
   options: RequestInit = {},
   withAuth = false,
 ): Promise<T> {
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(options.headers as Record<string, string>),
   };
 
@@ -121,4 +131,53 @@ export async function fetchThreadMessages(
 
 export async function deleteThread(threadId: string): Promise<void> {
   return apiFetch<void>(`/threads/${threadId}`, { method: "DELETE" }, true);
+}
+
+// ─── Knowledge API ──────────────────────────────────────────────────────────
+
+export async function fetchKnowledgeSources(): Promise<KnowledgeSource[]> {
+  return apiFetch<KnowledgeSource[]>("/knowledge/sources", {}, true);
+}
+
+export async function rebuildKnowledgeIndex(): Promise<KnowledgeReindexResponse> {
+  return apiFetch<KnowledgeReindexResponse>("/knowledge/reindex", { method: "POST" }, true);
+}
+
+export async function uploadKnowledgeFile(file: File): Promise<KnowledgeUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiFetch<KnowledgeUploadResponse>(
+    "/knowledge/upload",
+    {
+      method: "POST",
+      body: formData,
+    },
+    true,
+  );
+}
+
+export async function replaceKnowledgeFile(
+  sourceId: string,
+  file: File,
+): Promise<KnowledgeUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiFetch<KnowledgeUploadResponse>(
+    `/knowledge/replace/${sourceId}`,
+    {
+      method: "POST",
+      body: formData,
+    },
+    true,
+  );
+}
+
+export async function deleteKnowledgeSource(
+  sourceId: string,
+): Promise<KnowledgeDeleteResponse> {
+  return apiFetch<KnowledgeDeleteResponse>(
+    `/knowledge/sources/${sourceId}`,
+    { method: "DELETE" },
+    true,
+  );
 }

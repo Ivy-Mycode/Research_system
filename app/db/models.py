@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, DateTime, ForeignKey, Text, JSON, Integer
+from sqlalchemy import Column, String, DateTime, ForeignKey, Text, JSON, Integer, Float
 from sqlalchemy.orm import DeclarativeBase, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
@@ -63,3 +63,21 @@ class Message(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     thread = relationship("Thread", back_populates="messages")
+
+
+class MemoryRecord(Base):
+    __tablename__ = "memory_items"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # 业务层稳定 ID，便于后续做幂等写入、追踪和调试。
+    memory_id = Column(String(120), unique=True, nullable=False, index=True)
+    # 先保留弱关联，避免要求 thread/user 必须先创建完成才能写入 memory。
+    thread_id = Column(String(100), nullable=True, index=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    memory_type = Column(String(50), nullable=False, index=True)
+    content = Column(Text, nullable=False)
+    tags = Column(JSON, nullable=False, default=list)
+    source = Column(String(200), nullable=False)
+    confidence = Column(Float, nullable=False, default=1.0)
+    metadata_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

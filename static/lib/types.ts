@@ -12,6 +12,16 @@ export type TaskItem = {
   status: "pending" | "running" | "completed" | "error";
 };
 
+export type MemoryHit = {
+  memoryId: string;
+  memoryType: string;
+  content: string;
+  source: string;
+  confidence: number;
+  tags: string[];
+  metadata: Record<string, unknown>;
+};
+
 export type AiMessage = {
   id: string;
   role: "assistant";
@@ -19,6 +29,7 @@ export type AiMessage = {
   thinking: string[];
   toolCalls: ToolCall[];
   tasks: TaskItem[];
+  memoryHits: MemoryHit[];
   status: "thinking" | "streaming" | "done" | "error";
 };
 
@@ -50,6 +61,16 @@ export type StreamEvent =
   | { type: "hitl_request"; task_id: string; tool_name: string; arguments: string; description: string }
   | { type: "thinking_token"; delta: string }
   | { type: "content_token"; delta: string }
+  | {
+      type: "memory_hit";
+      memory_id: string;
+      memory_type: string;
+      content: string;
+      source: string;
+      confidence: number;
+      tags?: string[];
+      metadata?: Record<string, unknown>;
+    }
   | { type: "final"; reply: string }
   | { type: "error"; message: string }
   | { type: "end" };
@@ -91,4 +112,42 @@ export type BackendMessage = {
   content: string;
   meta: Record<string, unknown> | null;
   created_at: string;
+};
+
+// ─── Knowledge Base / RAG Pipeline ──────────────────────────────────────────
+
+export type KnowledgeSource = {
+  source_id: string;
+  filename: string;
+  stored_path: string;
+  file_sha256: string;
+  byte_size: number;
+  parser: string;
+  chunk_count: number;
+  uploaded_at: string;
+  metadata: Record<string, unknown>;
+};
+
+export type KnowledgeUploadResponse = {
+  source_id: string;
+  filename: string;
+  stored_path: string;
+  kb_path: string;
+  index_path: string;
+  chunk_count: number;
+  byte_size: number;
+  parser: string;
+};
+
+export type KnowledgeReindexResponse = {
+  kb_path: string;
+  index_path: string;
+  document_count: number;
+};
+
+export type KnowledgeDeleteResponse = {
+  source_id: string;
+  deleted: boolean;
+  index_path: string;
+  document_count: number;
 };

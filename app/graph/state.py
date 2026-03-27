@@ -2,6 +2,7 @@ from typing import Any, Dict, List, TypedDict, Annotated, Optional
 
 from pydantic import BaseModel, Field
 from langgraph.graph.message import add_messages
+from app.core.schemas import TraceContext
 
 
 
@@ -11,6 +12,7 @@ class TaskNode(BaseModel):
     status: str = "pending"
     #field(default_factory=list) 用于在 Pydantic 模型中定义一个字段的默认值为一个新的空列表。这样每个实例都会有自己的独立列表，避免了多个实例共享同一个列表导致的副作用问题。
     dependencies: List[str] = Field(default_factory=list)
+    search_queries: List[str] = Field(default_factory=list)
     #DAG全称有向无环图（Directed Acyclic Graph），是一种由节点和有向边组成的图结构，其中不存在从一个节点出发经过若干边又回到该节点的路径。DAG常用于表示任务调度、数据处理流程等场景，确保任务之间的依赖关系不会形成循环，从而保证执行的正确性和效率。
     result: Optional[str] = None
     error: Optional[str] = None
@@ -83,6 +85,7 @@ class AgentState(TypedDict, total=False):
 
     # ── 执行状态
     thread_id: str
+    trace_context: TraceContext
     user_input: str
     next_action: str
     current_task_id: Annotated[str, take_last]  # 支持并发更新

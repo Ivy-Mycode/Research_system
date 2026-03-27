@@ -3,7 +3,12 @@ import logging
 from app.graph.state import AgentState
 from app.llm.wrapper import call_llm_stream
 from langchain_core.runnables import RunnableConfig
+from app.core.schemas import TraceContext
 from app.llm.prompt_manager import render
+from app.services.retrieval_context import (
+    build_retrieval_context_block,
+    retrieve_evidence_for_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +63,13 @@ def _build_failure_summary(tasks: dict) -> str:
 
 
 async def reviewer_node(state: AgentState, config: RunnableConfig) -> dict:
-    queue = config.get("configurable", {}).get("stream_queue")
+    configurable = config.get("configurable", {})
+    queue = configurable.get("stream_queue")
+    retriever = configurable.get("retriever")
+    trace_payload = configurable.get("trace_context") or {}
+    trace_context = state.get("trace_context")
+    if trace_context is None and isinstance(trace_payload, dict) and trace_payload.get("trace_id"):
+        trace_context = TraceContext(**trace_payload)
     tasks: dict = state.get("tasks") or {}
 
     # ── 失败快速返回：有任意任务失败就生成错误总结 ───────────────────────────
@@ -99,6 +110,18 @@ async def reviewer_node(state: AgentState, config: RunnableConfig) -> dict:
                 await asyncio.sleep(0)  # 让事件循环有机会调度 _drain
     else:
         combined = "\n\n---\n\n".join(results)
+        retrieved_evidence = await retrieve_evidence_for_prompt(
+            retriever=retriever,
+            query=user_input,
+            context={
+                "tool_history": state.get("tool_history", []),
+                "root_query": user_input,
+                "task_query": user_input,
+                "task_description": user_input,
+                "task_queries": [t.description for t in tasks.values() if getattr(t, "description", "")],
+            },
+            trace_context=trace_context,
+        )
         user_message = (
             f"【用户的原始需求】\n{user_input}\n\n"
             f"【各子任务执行结果】\n{combined}"
@@ -106,8 +129,12 @@ async def reviewer_node(state: AgentState, config: RunnableConfig) -> dict:
         messages = [
             {"role": "user", "content": user_message}
         ]
+        system = render("reviewer") + build_retrieval_context_block(
+            retrieved_evidence,
+            title="知识库检索结果",
+        )
         full_content = ""
-        async for chunk in call_llm_stream(messages=messages, system=render("reviewer"), temperature=0.3, role="reviewer"):
+        async for chunk in call_llm_stream(messages=messages, system=system, temperature=0.3, role="reviewer"):
             if chunk.get("done"):
                 break
             c = chunk.get("content", "")

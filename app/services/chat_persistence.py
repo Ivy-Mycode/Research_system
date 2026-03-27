@@ -2,123 +2,40 @@ import logging
 import uuid as _uuid
 from typing import Optional
 
+from app.core.memory import BaseMemoryStore, ThreadHistoryMemoryStore
+from app.core.schemas import TraceContext
+
 logger = logging.getLogger(__name__)
 
-# ── 历史压缩策略常量 ───────────────────────────────────────────────────────────
-# 始终逐字保留最近 N 条消息（user+assistant 各算一条）
-_KEEP_RECENT = 20
-# 从 DB 最多取多少条历史（再往前的直接丢弃，不值得摘要）
-_DB_FETCH_LIMIT = 60
-
-
-async def _summarize_messages(messages: list[dict]) -> str:
-    """调用 LLM 将一段旧对话压缩为简短摘要。失败时返回空字符串。"""
-    try:
-        from app.llm.wrapper import call_llm
-
-        text_parts = []
-        for m in messages:
-            role_label = "用户" if m["role"] == "user" else "助手"
-            # 每条最多取前 400 字，避免摘要输入本身就爆长
-            text_parts.append(f"{role_label}：{m['content'][:400]}")
-        dialogue = "\n".join(text_parts)
-
-        prompt = (
-            "下面是一段对话历史，请用 200 字以内的简洁中文总结其核心内容、"
-            "用户目的以及已达成的结论，供后续对话参考。\n\n"
-            f"{dialogue}"
-        )
-        result = await call_llm(
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0,
-            role="simple_chat",
-        )
-        summary = (result.get("content") or "").strip()
-        return summary
-    except Exception as e:
-        logger.warning(f"[HistoryCompressor] 摘要生成失败，跳过: {e}")
-        return ""
-
-
-async def load_thread_history(thread_id: str) -> list[dict]:
+async def load_thread_history(
+    thread_id: str,
+    trace_context: TraceContext | None = None,
+    memory_store: BaseMemoryStore | None = None,
+) -> list[dict]:
     """从数据库加载对话历史并智能压缩，返回 OpenAI 格式消息列表。
 
-    策略：
-    - 始终逐字保留最近 _KEEP_RECENT 条消息（保证近期上下文完整）
-    - 超出部分优先使用 Thread 表中缓存的摘要（避免重复调用 LLM）
-    - 缓存过期（有新消息）时才重新生成摘要并写回数据库
-    - 数据库不可用时安全返回空列表
+    兼容层说明：
+    - 现有主流程仍然得到 OpenAI 风格消息列表
+    - 具体实现切换为 BaseMemoryStore 抽象，便于后续接入更多 memory backend
     """
     try:
-        from app.db.session import get_session_factory
-        from app.db import repository
+        store = memory_store or ThreadHistoryMemoryStore()
+        memory_items = await store.retrieve(
+            query="load_thread_history",
+            scope="session",
+            limit=21,
+            context={"thread_id": thread_id},
+            trace_context=trace_context,
+        )
 
-        factory = get_session_factory()
-        if factory is None:
-            return []
-
-        async with factory() as session:
-            all_db = await repository.get_thread_messages(session, thread_id)
-            total_count = len(all_db)
-
-            # 从 DB 只取最近 _DB_FETCH_LIMIT 条（再早的历史价值低）
-            if total_count > _DB_FETCH_LIMIT:
-                all_db = all_db[-_DB_FETCH_LIMIT:]
-
-            all_msgs = [{"role": m.role, "content": m.content} for m in all_db]
-
-            if len(all_msgs) <= _KEEP_RECENT:
-                # 消息不多，直接返回，不需要摘要
-                return all_msgs
-
-            # 分成「旧消息」和「近期消息」
-            older = all_msgs[:-_KEEP_RECENT]
-            recent = all_msgs[-_KEEP_RECENT:]
-
-            # ── 检查缓存摘要是否可用 ──
-            cached_summary, cached_count = await repository.get_thread_summary(
-                session, thread_id
-            )
-
-            if cached_summary and cached_count == total_count:
-                # 缓存命中：自上次摘要后没有新消息，直接复用
-                logger.info(
-                    f"[HistoryCompressor] 缓存命中 (thread={thread_id}, "
-                    f"msg_count={total_count})，跳过 LLM 调用"
-                )
-                summary_msg = {
-                    "role": "system",
-                    "content": f"【早期对话摘要】{cached_summary}",
-                }
-                return [summary_msg] + recent
-
-            # ── 缓存未命中：调用 LLM 生成新摘要 ──
-            logger.info(
-                f"[HistoryCompressor] 缓存未命中 (thread={thread_id}, "
-                f"cached_count={cached_count}, current_count={total_count})，"
-                f"生成新摘要..."
-            )
-            summary_text = await _summarize_messages(older)
-
-            if summary_text:
-                # 写回缓存
-                await repository.update_thread_summary(
-                    session, thread_id, summary_text, total_count
-                )
-                await session.commit()
-                logger.info(
-                    f"[HistoryCompressor] 新摘要已缓存 "
-                    f"(thread={thread_id}, msg_count={total_count})"
-                )
-                summary_msg = {
-                    "role": "system",
-                    "content": f"【早期对话摘要】{summary_text}",
-                }
-                return [summary_msg] + recent
-            else:
-                # 摘要生成失败，退化为只保留近期消息
-                return recent
-
+        history: list[dict] = []
+        for item in memory_items:
+            role = str(item.metadata.get("role", "user"))
+            content = item.content
+            if item.memory_type == "summary" and role == "system":
+                content = f"【早期对话摘要】{content}"
+            history.append({"role": role, "content": content})
+        return history
     except Exception as e:
         logger.warning(f"[load_thread_history] 加载失败: {e}")
         return []

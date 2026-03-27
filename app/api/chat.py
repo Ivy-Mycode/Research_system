@@ -7,8 +7,10 @@ from uuid import uuid4
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from app.core.schemas import TraceContext
 from app.services.chat_explainability import build_tool_evidence_summary
 from app.services.chat_persistence import extract_user_id_from_token, save_turn_to_db, load_thread_history
+from app.services.memory_writer import persist_user_input_memories
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ async def _stream_chat_response(
     compiled_graph,
     query: str,
     thread_id: str,
+    trace_context: TraceContext,
     reply_holder: Optional[list] = None,
     trace_user_id: Optional[str] = None,
 ) -> AsyncGenerator[str, None]:
@@ -68,17 +71,30 @@ async def _stream_chat_response(
 
     try:
         yield _format_message("start", query=query, thread_id=thread_id)
+        logger.info(
+            "[chat] start trace_id=%s session_id=%s query_id=%s query=%s",
+            trace_context.trace_id,
+            trace_context.session_id,
+            trace_context.query_id,
+            query[:200],
+        )
         
         # ── 初始 Log ──────────────────────────────────────────────────────────
         queue.put_nowait({"type": "log", "message": "🤔 解析用户意图...", "level": "info"})
 
         # ── 加载历史消息（上文记忆）─────────────────────────────────────────
-        history = await load_thread_history(thread_id)
+        component_registry = request.app.state.component_registry
+        history = await load_thread_history(
+            thread_id,
+            trace_context=trace_context,
+            memory_store=component_registry.memory_store,
+        )
 
         turn_state = {
             "messages": history + [{"role": "user", "content": query}],
             "user_input": query,
             "thread_id": thread_id,
+            "trace_context": trace_context,
             "tasks": {},
             "next_action": "",
             "tool_history": [],
@@ -106,14 +122,20 @@ async def _stream_chat_response(
                         "tags": ["api:chat", "stream", f"thread:{thread_id}"],
                         "metadata": {
                             "thread_id": thread_id,
+                            "trace_id": trace_context.trace_id,
+                            "query_id": trace_context.query_id,
                             "has_auth_user": bool(trace_user_id),
                             "user_id": trace_user_id,
                             "query_len": len(query or ""),
                         },
                         "configurable": {
                             "thread_id": thread_id,
+                            "trace_context": trace_context.model_dump(),
+                            "retriever": component_registry.retriever,
+                            "memory_store": component_registry.memory_store,
                             "stream_queue": queue,
                             "hitl_pending": request.app.state.hitl_pending,
+                            "user_id": trace_user_id,
                         },
                     },
                 ):
@@ -252,7 +274,12 @@ async def _stream_chat_response(
 
         # 只有在最终没有 content_token 推送内容时，才做 final 兜底（由前端保证不重复渲染）
         if final_reply:
-            evidence_summary = build_tool_evidence_summary(collected_tool_calls_for_evidence)
+            evidences = await component_registry.retriever.retrieve(
+                query=query,
+                context={"tool_calls": collected_tool_calls_for_evidence},
+                trace_context=trace_context,
+            )
+            evidence_summary = build_tool_evidence_summary(evidences)
             if evidence_summary and "## 引用来源 / 工具证据摘要" not in final_reply:
                 final_reply = final_reply + evidence_summary
 
@@ -286,6 +313,7 @@ async def chat_stream(request: Request, body: ChatRequest):
 
     compiled_graph = request.app.state.compiled_graph
     thread_id = body.thread_id or f"web_{uuid4().hex}"
+    trace_context = TraceContext.new(session_id=thread_id)
 
     # Extract optional Bearer token for per-user message persistence
     auth_header = request.headers.get("Authorization", "")
@@ -295,6 +323,18 @@ async def chat_stream(request: Request, body: ChatRequest):
         else None
     )
     trace_user_id = extract_user_id_from_token(token)
+    component_registry = request.app.state.component_registry
+
+    try:
+        await persist_user_input_memories(
+            memory_store=component_registry.memory_store,
+            query=body.query,
+            thread_id=thread_id,
+            user_id=trace_user_id,
+            trace_context=trace_context,
+        )
+    except Exception as e:
+        logger.warning(f"Failed to persist structured user-input memory: {e}")
 
     async def generate():
         reply_holder: list[str] = []
@@ -303,6 +343,7 @@ async def chat_stream(request: Request, body: ChatRequest):
             compiled_graph,
             body.query,
             thread_id,
+            trace_context,
             reply_holder,
             trace_user_id,
         ):

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Copy, AlertCircle, StopCircle } from "lucide-react";
 import type { AiMessage } from "@/lib/types";
 import { ThinkingPanel } from "@/components/chat/ThinkingPanel";
+import { MemoryHitPanel } from "@/components/chat/MemoryHitPanel";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
 import { TaskProgressPanel } from "@/components/chat/TaskProgressPanel";
 import { StreamingText } from "@/components/chat/StreamingText";
@@ -13,7 +14,12 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 
 export function AIMessage({ message }: { message: AiMessage }) {
   const [manualThinkingOpen, setManualThinkingOpen] = useState<boolean | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const thinking = message.thinking ?? [];
+  const tasks = message.tasks ?? [];
+  const toolCalls = message.toolCalls ?? [];
+  const memoryHits = message.memoryHits ?? [];
 
   const thinkingOpen = message.status === "done"
     ? manualThinkingOpen ?? false
@@ -66,9 +72,10 @@ export function AIMessage({ message }: { message: AiMessage }) {
               )}
             </div>
           </div>
-          <ThinkingPanel steps={message.thinking} collapsed={!thinkingOpen} onToggle={(open) => setManualThinkingOpen(open)} />
-          <TaskProgressPanel tasks={message.tasks} />
-          {message.toolCalls.length > 0 && (
+          <ThinkingPanel steps={thinking} collapsed={!thinkingOpen} onToggle={(open) => setManualThinkingOpen(open)} />
+          <TaskProgressPanel tasks={tasks} />
+          <MemoryHitPanel memoryHits={memoryHits} open={memoryOpen} onToggle={setMemoryOpen} />
+          {toolCalls.length > 0 && (
             <Accordion
               type="single"
               collapsible
@@ -81,7 +88,7 @@ export function AIMessage({ message }: { message: AiMessage }) {
                 </AccordionTrigger>
                 <AccordionContent>
                   <div className="space-y-3">
-                    {message.toolCalls.map((tool) => (
+                    {toolCalls.map((tool) => (
                       <ToolCallCard key={tool.id} tool={tool} />
                     ))}
                   </div>

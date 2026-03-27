@@ -2,8 +2,18 @@ import asyncio
 import logging
 from langchain_core.runnables import RunnableConfig
 from app.llm.wrapper import call_llm_stream
+from app.core.schemas import TraceContext
 from app.graph.state import AgentState
 from app.llm.prompt_manager import render
+from app.services.memory_context import (
+    build_memory_context_block,
+    emit_memory_hits,
+    retrieve_memory_for_prompt,
+)
+from app.services.retrieval_context import (
+    build_retrieval_context_block,
+    retrieve_evidence_for_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,10 +43,44 @@ def _build_tool_context(state: AgentState) -> str:
 
 async def simple_chat_node(state: AgentState, config: RunnableConfig) -> dict:
     # 核心修改：从 config 安全获取 queue
-    queue = config.get("configurable", {}).get("stream_queue")
+    configurable = config.get("configurable", {})
+    queue = configurable.get("stream_queue")
+    retriever = configurable.get("retriever")
+    memory_store = configurable.get("memory_store")
+    user_id = configurable.get("user_id")
+    trace_payload = configurable.get("trace_context") or {}
+    trace_context = state.get("trace_context")
+    if trace_context is None and isinstance(trace_payload, dict) and trace_payload.get("trace_id"):
+        trace_context = TraceContext(**trace_payload)
 
     messages = [_to_openai_dict(m) for m in state.get("messages", [])]
-    system = render("simple_chat") + _build_tool_context(state)
+    query = state.get("user_input", "")
+    thread_id = state.get("thread_id", "")
+    retrieved_memories = await retrieve_memory_for_prompt(
+        memory_store=memory_store,
+        query=query,
+        thread_id=thread_id,
+        user_id=user_id,
+        trace_context=trace_context,
+    )
+    await emit_memory_hits(retrieved_memories, stream_queue=queue)
+    retrieved_evidence = await retrieve_evidence_for_prompt(
+        retriever=retriever,
+        query=query,
+        context={
+            "tool_history": state.get("tool_history", []),
+            "root_query": query,
+            "task_query": query,
+            "task_description": query,
+        },
+        trace_context=trace_context,
+    )
+    system = (
+        render("simple_chat")
+        + build_memory_context_block(retrieved_memories)
+        + _build_tool_context(state)
+        + build_retrieval_context_block(retrieved_evidence)
+    )
     full_content = ""
 
     async for chunk in call_llm_stream(messages=messages, system=system, temperature=0.3, role="simple_chat"):

@@ -5,13 +5,14 @@ import { ChatMessage } from "@/components/chat/ChatMessage";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { SettingsDialog } from "@/components/chat/SettingsDialog";
+import { KnowledgePanel } from "@/components/chat/KnowledgePanel";
 import { TopBar } from "@/components/chat/TopBar";
 import { UserAuthDialog } from "@/components/chat/UserAuthDialog";
 import { HitlConfirmCard } from "@/components/chat/HitlConfirmCard";
 import { useChatStream } from "@/hooks/useChatStream";
 import { useAuth } from "@/hooks/useAuth";
-import { deleteThread, fetchThreadMessages, fetchThreads } from "@/lib/api";
-import type { AiMessage, ChatMessage as ChatMessageType, ChatSession } from "@/lib/types";
+import { deleteThread, fetchKnowledgeSources, fetchThreadMessages, fetchThreads } from "@/lib/api";
+import type { AiMessage, ChatMessage as ChatMessageType, ChatSession, KnowledgeSource } from "@/lib/types";
 
 const STORAGE_KEY = "deep-research-chat-sessions";
 const createId = () => Math.random().toString(36).slice(2);
@@ -41,6 +42,7 @@ function backendMsgsToChat(msgs: BackendMsg[]): ChatMessageType[] {
       thinking: [],
       toolCalls: [],
       tasks: [],
+      memoryHits: [],
       status: "done",
     } satisfies AiMessage;
   });
@@ -56,7 +58,9 @@ export function ChatContainer() {
   const wasStreamingRef = useRef(false);      // track streaming edge
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [knowledgeSources, setKnowledgeSources] = useState<KnowledgeSource[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const hydratedRef = useRef(false);
   const prevStreamingRef = useRef(false);
@@ -141,6 +145,16 @@ export function ChatContainer() {
     hydratedRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.loading, auth.user]);
+
+  useEffect(() => {
+    if (!auth.user) {
+      setKnowledgeSources([]);
+      return;
+    }
+    fetchKnowledgeSources()
+      .then((items) => setKnowledgeSources(items))
+      .catch(() => {});
+  }, [auth.user]);
 
   // ─── Persist to localStorage when NOT logged in ────────────────────────────
   useEffect(() => {
@@ -257,7 +271,7 @@ export function ChatContainer() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-gradient-to-b from-background via-background to-muted/30">
-      <TopBar />
+      <TopBar onOpenKnowledge={() => setKnowledgeOpen(true)} knowledgeCount={knowledgeSources.length} />
       <main className="flex min-h-0 flex-1 overflow-hidden">
         <ChatSidebar
           sessions={sessions}
@@ -309,6 +323,18 @@ export function ChatContainer() {
         </div>
       </main>
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <KnowledgePanel
+        open={knowledgeOpen}
+        user={auth.user}
+        onClose={() => {
+          setKnowledgeOpen(false);
+          if (auth.user) {
+            fetchKnowledgeSources()
+              .then((items) => setKnowledgeSources(items))
+              .catch(() => {});
+          }
+        }}
+      />
 
       {/* User auth – fixed bottom-right */}
       <UserAuthDialog

@@ -25,3 +25,21 @@ async def test_planner_node_success(monkeypatch):
 async def test_planner_node_empty_input_fallback():
     result = await planner_module.planner_node({"user_input": ""})
     assert result == {"tasks": {}}
+
+
+def test_parse_tasks_supports_optional_search_queries():
+    tasks = planner_module._parse_tasks(
+        """
+        [
+            {
+                "task_id": "task_1",
+                "description": "分析现金流质量",
+                "dependencies": [],
+                "status": "pending",
+                "search_queries": ["现金流质量", "经营现金流 回款周期"]
+            }
+        ]
+        """
+    )
+
+    assert tasks["task_1"].search_queries == ["现金流质量", "经营现金流 回款周期"]

@@ -4,9 +4,20 @@ import logging
 from typing import List
 from langchain_core.runnables import RunnableConfig
 from app.llm.wrapper import call_llm, mcp_tools_to_openai_tools
+from app.core.schemas import TraceContext
 from app.graph.state import AgentState, ToolCall
 from app.infrastructure.setup import tool_registry
 from app.llm.prompt_manager import render
+from app.services.memory_context import (
+    build_memory_context_block,
+    emit_memory_hits,
+    retrieve_memory_for_prompt,
+)
+from app.services.memory_writer import persist_task_result_memory
+from app.services.retrieval_context import (
+    build_retrieval_context_block,
+    retrieve_evidence_for_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +93,13 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
     stream_queue = configurable.get("stream_queue")
     hitl_pending: dict = configurable.get("hitl_pending", {})
     hitl_thread_id: str = configurable.get("thread_id", "")
+    retriever = configurable.get("retriever")
+    memory_store = configurable.get("memory_store")
+    user_id = configurable.get("user_id")
+    trace_payload = configurable.get("trace_context") or {}
+    trace_context = state.get("trace_context")
+    if trace_context is None and isinstance(trace_payload, dict) and trace_payload.get("trace_id"):
+        trace_context = TraceContext(**trace_payload)
 
     tasks = state.get("tasks", {})
     task_id = state.get("current_task_id", "")
@@ -133,6 +151,35 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
 
         if not dependencies_context:
             dependencies_context = "无"
+        retrieved_memories = await retrieve_memory_for_prompt(
+            memory_store=memory_store,
+            query=task.description,
+            thread_id=hitl_thread_id or state.get("thread_id", ""),
+            user_id=user_id,
+            trace_context=trace_context,
+        )
+        await emit_memory_hits(retrieved_memories, stream_queue=stream_queue)
+        memory_context_block = build_memory_context_block(
+            retrieved_memories,
+            title="相关历史记忆",
+        ) or "无"
+        retrieved_evidence = await retrieve_evidence_for_prompt(
+            retriever=retriever,
+            query=task.description,
+            context={
+                "tool_history": state.get("tool_history", []),
+                "root_query": user_input,
+                "task_query": task.description,
+                "task_description": task.description,
+                "task_queries": list(getattr(task, "search_queries", []) or []),
+                "dependency_queries": [tasks[dep].description for dep in task.dependencies if tasks.get(dep)],
+            },
+            trace_context=trace_context,
+        )
+        retrieval_context = build_retrieval_context_block(
+            retrieved_evidence,
+            title="知识库 / 历史证据检索结果",
+        ) or "无"
 
         all_tools = await tool_registry.get_all_tools()
         openai_tools = mcp_tools_to_openai_tools(all_tools)
@@ -152,6 +199,10 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
             task_description=task.description,
             available_tools=sorted(available_tool_names),
         )
+        if retrieval_context and retrieval_context != "无":
+            system += retrieval_context
+        if memory_context_block and memory_context_block != "无":
+            system += memory_context_block
 
         messages = [{"role": "user", "content": task.description}]
         collected_tool_calls: List[ToolCall] = []
@@ -375,6 +426,18 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
 
         task.status = "completed"
         logger.info(f"✅ [Worker] 任务 {task_id} 执行完成，结果: {str(task.result)[:120]}")
+        try:
+            await persist_task_result_memory(
+                memory_store=memory_store,
+                task_id=task_id,
+                task_description=task.description,
+                result=task.result or "",
+                thread_id=hitl_thread_id or state.get("thread_id", ""),
+                user_id=user_id,
+                trace_context=trace_context,
+            )
+        except Exception as e:
+            logger.warning(f"⚠️ [Worker] 写入任务记忆失败 task_id={task_id}: {e}")
         newly_ready = _compute_newly_ready(tasks, task_id)
         return {
             "current_task_id": task_id,

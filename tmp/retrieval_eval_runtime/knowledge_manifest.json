@@ -1,0 +1,68 @@
+[
+  {
+    "source_id": "a82334589846c14e",
+    "filename": "rag_upgrade.md",
+    "stored_path": "/home/flj/projects/research-copilot/tmp/retrieval_eval_runtime/uploads/a82334589846c14e_rag_upgrade.md",
+    "file_sha256": "a82334589846c14e4e78de909e8740bcf4a04b2adcf89f21fd8eb371cafcd0b7",
+    "byte_size": 820,
+    "parser": "md",
+    "chunk_count": 5,
+    "uploaded_at": "2026-03-26T19:10:38.904476+00:00",
+    "metadata": {}
+  },
+  {
+    "source_id": "027343377a210ea9",
+    "filename": "product_strategy.md",
+    "stored_path": "/home/flj/projects/research-copilot/tmp/retrieval_eval_runtime/uploads/027343377a210ea9_product_strategy.md",
+    "file_sha256": "027343377a210ea9cf288df93f94429c0500fd8571eccc03a08cf61767f8f050",
+    "byte_size": 652,
+    "parser": "md",
+    "chunk_count": 5,
+    "uploaded_at": "2026-03-26T19:10:38.880161+00:00",
+    "metadata": {}
+  },
+  {
+    "source_id": "cdbcd8ba1386680d",
+    "filename": "pdf_ingestion_notes.md",
+    "stored_path": "/home/flj/projects/research-copilot/tmp/retrieval_eval_runtime/uploads/cdbcd8ba1386680d_pdf_ingestion_notes.md",
+    "file_sha256": "cdbcd8ba1386680dd1e38dd8b74cd9a5577d2cb7cfe64676a9f8e443c926079a",
+    "byte_size": 527,
+    "parser": "md",
+    "chunk_count": 5,
+    "uploaded_at": "2026-03-26T19:10:38.854199+00:00",
+    "metadata": {}
+  },
+  {
+    "source_id": "d593fe96ff9c43f1",
+    "filename": "operations_runbook.md",
+    "stored_path": "/home/flj/projects/research-copilot/tmp/retrieval_eval_runtime/uploads/d593fe96ff9c43f1_operations_runbook.md",
+    "file_sha256": "d593fe96ff9c43f165000ae3b20251c845f4783f05d6ed796d077190c65d1bdf",
+    "byte_size": 572,
+    "parser": "md",
+    "chunk_count": 5,
+    "uploaded_at": "2026-03-26T19:10:38.831652+00:00",
+    "metadata": {}
+  },
+  {
+    "source_id": "2d5faeabf62a234c",
+    "filename": "memory_design.md",
+    "stored_path": "/home/flj/projects/research-copilot/tmp/retrieval_eval_runtime/uploads/2d5faeabf62a234c_memory_design.md",
+    "file_sha256": "2d5faeabf62a234c9b9c3c9854ee2ba7c57ab921f0e7ab3ccb7c84ff536dd08b",
+    "byte_size": 820,
+    "parser": "md",
+    "chunk_count": 5,
+    "uploaded_at": "2026-03-26T19:10:38.810252+00:00",
+    "metadata": {}
+  },
+  {
+    "source_id": "eb001687d35c7410",
+    "filename": "finance_playbook.md",
+    "stored_path": "/home/flj/projects/research-copilot/tmp/retrieval_eval_runtime/uploads/eb001687d35c7410_finance_playbook.md",
+    "file_sha256": "eb001687d35c74106fdea647b80610cfca10e10e7bc3d23b879775017960a9e4",
+    "byte_size": 663,
+    "parser": "md",
+    "chunk_count": 5,
+    "uploaded_at": "2026-03-26T19:10:38.793913+00:00",
+    "metadata": {}
+  }
+]

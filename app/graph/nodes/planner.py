@@ -18,6 +18,7 @@ def _parse_tasks(content: str) -> Dict[str, TaskNode]:
             task_id=t["task_id"],
             description=t["description"],
             dependencies=t.get("dependencies", []),
+            search_queries=t.get("search_queries", []),
             status=t.get("status", "pending"),
         )
         for t in task_list

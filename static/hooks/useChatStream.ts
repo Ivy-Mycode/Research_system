@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { useCallback, useRef, useState } from "react";
 import { mockStream } from "@/lib/mockStream";
 import { getToken, getAccessCode } from "@/lib/api";
-import type { AiMessage, ChatMessage, HitlRequest, StreamEvent, TaskItem, ToolCall } from "@/lib/types";
+import type { AiMessage, ChatMessage, HitlRequest, MemoryHit, StreamEvent, TaskItem, ToolCall } from "@/lib/types";
 
 const createId = () => Math.random().toString(36).slice(2);
 
@@ -15,8 +15,26 @@ const emptyAiMessage = (): AiMessage => ({
   thinking: [],
   toolCalls: [],
   tasks: [],
+  memoryHits: [],
   status: "thinking",
 });
+
+const normalizeMessage = (message: ChatMessage): ChatMessage => {
+  if (message.role === "user") {
+    return message;
+  }
+
+  return {
+    ...message,
+    thinking: message.thinking ?? [],
+    toolCalls: message.toolCalls ?? [],
+    tasks: message.tasks ?? [],
+    memoryHits: message.memoryHits ?? [],
+    status: message.status ?? "done",
+  } satisfies AiMessage;
+};
+
+const normalizeMessages = (messages: ChatMessage[]): ChatMessage[] => messages.map(normalizeMessage);
 
 export function useChatStream() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -66,7 +84,7 @@ export function useChatStream() {
         activeMessageIdRef.current = lastAi.id;
       } else {
         // ⚠️ 创建新对象而不是直接修改引用（保持不可变性）
-        lastAi = { ...prev[lastAiIndex] } as AiMessage;
+        lastAi = normalizeMessage(prev[lastAiIndex] as ChatMessage) as AiMessage;
       }
 
       if (event.type === "log") {
@@ -163,6 +181,22 @@ export function useChatStream() {
           }
           return tool;
         });
+      }
+
+      if (event.type === "memory_hit") {
+        const exists = lastAi.memoryHits.some((item) => item.memoryId === event.memory_id);
+        if (!exists) {
+          const memoryHit: MemoryHit = {
+            memoryId: event.memory_id,
+            memoryType: event.memory_type,
+            content: event.content,
+            source: event.source,
+            confidence: event.confidence,
+            tags: event.tags ?? [],
+            metadata: event.metadata ?? {},
+          };
+          lastAi.memoryHits = [...lastAi.memoryHits, memoryHit];
+        }
       }
 
       if (event.type === "final") {
@@ -324,7 +358,7 @@ export function useChatStream() {
     setThreadId(nextThreadId ?? null);
     setError(null);
     setIsStreaming(false);
-    setMessages(nextMessages);
+    setMessages(normalizeMessages(nextMessages));
     setHitlRequest(null);
   }, []);
 

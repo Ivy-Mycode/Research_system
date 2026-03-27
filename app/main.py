@@ -12,7 +12,9 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from app.api.chat import router as chat_router
 from app.api.auth import router as auth_router
+from app.api.knowledge import router as knowledge_router
 from app.api.threads import router as threads_router
+from app.core.router import build_default_component_registry
 from app.infrastructure.setup import tool_registry
 from app.graph.build_graph import build_graph
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -23,6 +25,7 @@ import os
 async def lifespan(app: FastAPI):
 
     await tool_registry.initialize()
+    app.state.component_registry = build_default_component_registry()
 
     # LangSmith observability startup diagnostics
     ls_enabled = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
@@ -81,6 +84,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(threads_router)
+app.include_router(knowledge_router)
 app.include_router(chat_router)
 
 @app.get("/")

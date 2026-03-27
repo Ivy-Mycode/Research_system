@@ -7,6 +7,7 @@
 - description: 任务的详细描述（如果任务涉及上一轮结果，请将相关内容直接提炼写入 description）
 - dependencies: 该任务依赖的其他任务的 task_id 列表（如果没有依赖，则为空列表）
 - status: 任务的状态，初始为 "pending"
+- search_queries: 可选字段，给这个任务补充 1 到 4 个更短、更利于检索知识库的查询短语；如果没有明显需要，可返回空列表
 
 请严格输出以下字段的 JSON 格式（绝对不要包含任何其他废话和 Markdown 标记）：
 [
@@ -14,6 +15,7 @@
         "task_id": "task_1",
         "description": "任务的详细描述",
         "dependencies": [],
-        "status": "pending"
+        "status": "pending",
+        "search_queries": ["任务关键词", "约束条件", "实体词"]
     }
 ]
