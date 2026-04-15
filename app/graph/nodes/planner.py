@@ -2,9 +2,12 @@ import json
 import logging
 import re
 from typing import Dict
+from langchain_core.runnables import RunnableConfig
 from app.llm.wrapper import call_llm
 from app.graph.state import AgentState, TaskNode
 from app.llm.prompt_manager import render
+from app.core.schemas import TraceContext
+from app.security import Guardian, emit_guardian_event
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +27,18 @@ def _parse_tasks(content: str) -> Dict[str, TaskNode]:
         for t in task_list
     }
 
-async def planner_node(state: AgentState) -> dict:
+def _trace_context_from_config(state: AgentState, config: RunnableConfig | None):
+    configurable = (config or {}).get("configurable", {})
+    trace_payload = configurable.get("trace_context") or {}
+    trace_context = state.get("trace_context")
+    if trace_context is None and isinstance(trace_payload, dict) and trace_payload.get("trace_id"):
+        trace_context = TraceContext(**trace_payload)
+    return trace_context, configurable.get("stream_queue")
+
+
+async def planner_node(state: AgentState, config: RunnableConfig | None = None) -> dict:
     try:
+        trace_context, stream_queue = _trace_context_from_config(state, config)
         user_input = state.get("user_input", "")
         if not user_input:
             raise ValueError("用户输入为空，无法生成任务列表")
@@ -56,6 +69,30 @@ async def planner_node(state: AgentState) -> dict:
         content = res.get("content", "")
         logger.info(f"LLM 返回任务列表原文：{content}")
         tasks = _parse_tasks(content)
+        plan_guard = Guardian().check_plan(
+            [task.model_dump() for task in tasks.values()]
+        )
+        plan_event = emit_guardian_event(
+            stage="plan",
+            result=plan_guard,
+            trace_context=trace_context,
+            stream_queue=stream_queue,
+        )
+        if not plan_guard.allowed:
+            reason = "；".join(plan_guard.reasons) or "计划包含高风险内容"
+            blocked_task = TaskNode(
+                task_id="guardian_plan_blocked",
+                description="Guardian 安全校验阻断了 Planner 生成的计划",
+                status="failed",
+                error=f"Guardian plan validation failed: {reason}",
+            )
+            return {
+                "tasks": {blocked_task.task_id: blocked_task},
+                "ready_tasks": [],
+                "running_tasks": [],
+                "guardian_events": [plan_event.model_dump()],
+            }
+
         logger.info(f"解析完成，共 {len(tasks)} 个任务: {list(tasks.keys())}")
         ready_tasks = [
             task_id
@@ -67,6 +104,7 @@ async def planner_node(state: AgentState) -> dict:
             "tasks": tasks,
             "ready_tasks": ready_tasks,
             "running_tasks": [],
+            "guardian_events": [plan_event.model_dump()],
         }
     
     except Exception as e:

@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { useCallback, useRef, useState } from "react";
 import { mockStream } from "@/lib/mockStream";
 import { getToken, getAccessCode } from "@/lib/api";
-import type { AiMessage, ChatMessage, HitlRequest, MemoryHit, StreamEvent, TaskItem, ToolCall } from "@/lib/types";
+import type { AiMessage, ChatMessage, GuardianEvent, HitlRequest, MemoryHit, StreamEvent, TaskItem, ToolCall } from "@/lib/types";
 
 const createId = () => Math.random().toString(36).slice(2);
 
@@ -16,6 +16,7 @@ const emptyAiMessage = (): AiMessage => ({
   toolCalls: [],
   tasks: [],
   memoryHits: [],
+  guardianEvents: [],
   status: "thinking",
 });
 
@@ -30,6 +31,7 @@ const normalizeMessage = (message: ChatMessage): ChatMessage => {
     toolCalls: message.toolCalls ?? [],
     tasks: message.tasks ?? [],
     memoryHits: message.memoryHits ?? [],
+    guardianEvents: message.guardianEvents ?? [],
     status: message.status ?? "done",
   } satisfies AiMessage;
 };
@@ -196,6 +198,37 @@ export function useChatStream() {
             metadata: event.metadata ?? {},
           };
           lastAi.memoryHits = [...lastAi.memoryHits, memoryHit];
+        }
+      }
+
+      if (event.type === "guardian_event") {
+        const guardianEvent: GuardianEvent = {
+          runId: event.run_id,
+          stage: event.stage,
+          riskLevel: event.risk_level,
+          allowed: event.allowed,
+          reasons: event.reasons ?? [],
+          action: event.action,
+          timestamp: event.timestamp,
+        };
+        const signature = [
+          guardianEvent.stage,
+          guardianEvent.riskLevel,
+          String(guardianEvent.allowed),
+          guardianEvent.action,
+          guardianEvent.reasons.join("|"),
+          guardianEvent.timestamp,
+        ].join("::");
+        const exists = lastAi.guardianEvents.some((item) => [
+          item.stage,
+          item.riskLevel,
+          String(item.allowed),
+          item.action,
+          item.reasons.join("|"),
+          item.timestamp,
+        ].join("::") === signature);
+        if (!exists) {
+          lastAi.guardianEvents = [...lastAi.guardianEvents, guardianEvent];
         }
       }
 

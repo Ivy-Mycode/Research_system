@@ -7,6 +7,7 @@ import { Copy, AlertCircle, StopCircle } from "lucide-react";
 import type { AiMessage } from "@/lib/types";
 import { ThinkingPanel } from "@/components/chat/ThinkingPanel";
 import { MemoryHitPanel } from "@/components/chat/MemoryHitPanel";
+import { SecurityEventsPanel } from "@/components/chat/SecurityEventsPanel";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
 import { TaskProgressPanel } from "@/components/chat/TaskProgressPanel";
 import { StreamingText } from "@/components/chat/StreamingText";
@@ -20,6 +21,7 @@ export function AIMessage({ message }: { message: AiMessage }) {
   const tasks = message.tasks ?? [];
   const toolCalls = message.toolCalls ?? [];
   const memoryHits = message.memoryHits ?? [];
+  const guardianEvents = message.guardianEvents ?? [];
 
   const thinkingOpen = message.status === "done"
     ? manualThinkingOpen ?? false
@@ -74,6 +76,7 @@ export function AIMessage({ message }: { message: AiMessage }) {
           </div>
           <ThinkingPanel steps={thinking} collapsed={!thinkingOpen} onToggle={(open) => setManualThinkingOpen(open)} />
           <TaskProgressPanel tasks={tasks} />
+          <SecurityEventsPanel events={guardianEvents} />
           <MemoryHitPanel memoryHits={memoryHits} open={memoryOpen} onToggle={setMemoryOpen} />
           {toolCalls.length > 0 && (
             <Accordion

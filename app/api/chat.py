@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from app.core.schemas import TraceContext
+from app.security import Guardian, emit_guardian_event
 from app.services.chat_explainability import build_tool_evidence_summary
 from app.services.chat_persistence import extract_user_id_from_token, save_turn_to_db, load_thread_history
 from app.services.memory_writer import persist_user_input_memories
@@ -37,6 +38,16 @@ def _format_message(msg_type: str, **kwargs) -> str:
         payload.update({"tool_name": kwargs.get("tool_name", ""), "arguments": kwargs.get("arguments", "{}")})
     elif msg_type == "tool_result":
         payload.update({"tool_name": kwargs.get("tool_name", ""), "result": kwargs.get("result", "")})
+    elif msg_type == "guardian_event":
+        payload.update({
+            "run_id": kwargs.get("run_id", ""),
+            "stage": kwargs.get("stage", ""),
+            "risk_level": kwargs.get("risk_level", "low"),
+            "allowed": kwargs.get("allowed", True),
+            "reasons": kwargs.get("reasons", []),
+            "action": kwargs.get("action", "allow"),
+            "timestamp": kwargs.get("timestamp", ""),
+        })
     elif msg_type == "task_complete":
         payload["task_id"] = kwargs.get("task_id", "")
     elif msg_type == "hitl_request":
@@ -63,6 +74,7 @@ async def _stream_chat_response(
     trace_context: TraceContext,
     reply_holder: Optional[list] = None,
     trace_user_id: Optional[str] = None,
+    initial_guardian_events: Optional[list[dict]] = None,
 ) -> AsyncGenerator[str, None]:
     #创建异步消息队列
     queue: asyncio.Queue = asyncio.Queue()
@@ -71,6 +83,8 @@ async def _stream_chat_response(
 
     try:
         yield _format_message("start", query=query, thread_id=thread_id)
+        for event in initial_guardian_events or []:
+            yield _format_message("guardian_event", **event)
         logger.info(
             "[chat] start trace_id=%s session_id=%s query_id=%s query=%s",
             trace_context.trace_id,
@@ -99,6 +113,7 @@ async def _stream_chat_response(
             "next_action": "",
             "tool_history": [],
             "task_results": {},
+            "guardian_events": [],
         }
 
         final_reply = ""
@@ -283,6 +298,18 @@ async def _stream_chat_response(
             if evidence_summary and "## 引用来源 / 工具证据摘要" not in final_reply:
                 final_reply = final_reply + evidence_summary
 
+            final_guard = Guardian().check_final_answer(final_reply)
+            final_event = emit_guardian_event(
+                stage="final_answer",
+                result=final_guard,
+                trace_context=trace_context,
+            )
+            yield _format_message("guardian_event", **final_event.model_dump())
+            if not final_guard.allowed:
+                final_reply = final_guard.sanitized_text or "抱歉，最终答案被 Guardian 安全模块拦截。"
+            elif final_guard.sanitized_text:
+                final_reply = final_guard.sanitized_text
+
             if reply_holder is not None:
                 reply_holder.append(final_reply)
             yield _format_message("log", message="✅ 执行完毕", level="success")
@@ -314,6 +341,37 @@ async def chat_stream(request: Request, body: ChatRequest):
     compiled_graph = request.app.state.compiled_graph
     thread_id = body.thread_id or f"web_{uuid4().hex}"
     trace_context = TraceContext.new(session_id=thread_id)
+    user_guard = Guardian().check_user_input(body.query)
+    user_guard_event = emit_guardian_event(
+        stage="user_input",
+        result=user_guard,
+        trace_context=trace_context,
+    )
+
+    if not user_guard.allowed:
+        async def generate_blocked():
+            final_reply = "抱歉，这个请求包含 prompt injection 或敏感信息读取风险，已被 Guardian 安全模块拦截。"
+            yield f"data: {_format_message('start', query=body.query, thread_id=thread_id)}\n\n"
+            yield f"data: {_format_message('guardian_event', **user_guard_event.model_dump())}\n\n"
+            yield f"data: {_format_message('log', message='🛡️ Guardian 已拦截高风险请求', level='warning')}\n\n"
+            yield f"data: {_format_message('final', reply=final_reply)}\n\n"
+            yield f"data: {_format_message('end')}\n\n"
+
+        return StreamingResponse(
+            generate_blocked(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    query_for_execution = (
+        user_guard.sanitized_text
+        if user_guard.action == "sanitize" and user_guard.sanitized_text
+        else body.query
+    )
 
     # Extract optional Bearer token for per-user message persistence
     auth_header = request.headers.get("Authorization", "")
@@ -328,7 +386,7 @@ async def chat_stream(request: Request, body: ChatRequest):
     try:
         await persist_user_input_memories(
             memory_store=component_registry.memory_store,
-            query=body.query,
+            query=query_for_execution,
             thread_id=thread_id,
             user_id=trace_user_id,
             trace_context=trace_context,
@@ -341,11 +399,12 @@ async def chat_stream(request: Request, body: ChatRequest):
         async for message in _stream_chat_response(
             request,
             compiled_graph,
-            body.query,
+            query_for_execution,
             thread_id,
             trace_context,
             reply_holder,
             trace_user_id,
+            [user_guard_event.model_dump()],
         ):
             yield f"data: {message}\n\n"
 
@@ -353,7 +412,7 @@ async def chat_stream(request: Request, body: ChatRequest):
         if token:
             final_reply = reply_holder[0] if reply_holder else ""
             try:
-                await save_turn_to_db(token, thread_id, body.query, final_reply)
+                await save_turn_to_db(token, thread_id, query_for_execution, final_reply)
             except Exception as e:
                 logger.warning(f"Failed to persist turn to DB: {e}")
 

@@ -60,6 +60,9 @@ dist/
 # ========================
 # Project-specific
 # ========================
+# Codex local session file
+.codex
+
 # 包含 API Keys 和本机路径，不提交到版本库
 mcp_servers.json
 # 运行时生成文件

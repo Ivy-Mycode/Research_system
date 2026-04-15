@@ -22,6 +22,16 @@ export type MemoryHit = {
   metadata: Record<string, unknown>;
 };
 
+export type GuardianEvent = {
+  runId: string;
+  stage: "user_input" | "plan" | "tool_call" | "tool_output" | "final_answer";
+  riskLevel: "low" | "medium" | "high";
+  allowed: boolean;
+  reasons: string[];
+  action: "allow" | "sanitize" | "block" | "human_review";
+  timestamp: string;
+};
+
 export type AiMessage = {
   id: string;
   role: "assistant";
@@ -30,6 +40,7 @@ export type AiMessage = {
   toolCalls: ToolCall[];
   tasks: TaskItem[];
   memoryHits: MemoryHit[];
+  guardianEvents: GuardianEvent[];
   status: "thinking" | "streaming" | "done" | "error";
 };
 
@@ -56,6 +67,16 @@ export type StreamEvent =
   | { type: "task_running"; task_id: string }
   | { type: "tool_call"; tool_name: string; arguments?: string }
   | { type: "tool_result"; tool_name: string; result: string }
+  | {
+      type: "guardian_event";
+      run_id: string;
+      stage: GuardianEvent["stage"];
+      risk_level: GuardianEvent["riskLevel"];
+      allowed: boolean;
+      reasons: string[];
+      action: GuardianEvent["action"];
+      timestamp: string;
+    }
   | { type: "task_complete"; task_id: string }
   | { type: "task_failed"; task_id: string; error: string }
   | { type: "hitl_request"; task_id: string; tool_name: string; arguments: string; description: string }

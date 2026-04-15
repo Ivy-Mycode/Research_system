@@ -14,8 +14,17 @@ from app.services.retrieval_context import (
     build_retrieval_context_block,
     retrieve_evidence_for_prompt,
 )
+from app.security import Guardian, emit_guardian_event
 
 logger = logging.getLogger(__name__)
+
+
+async def _stream_content(queue, content: str, chunk_size: int = 80) -> None:
+    if not queue:
+        return
+    for i in range(0, len(content), chunk_size):
+        queue.put_nowait({"type": "content_token", "delta": content[i:i + chunk_size]})
+        await asyncio.sleep(0)
 
 
 def _to_openai_dict(m) -> dict:
@@ -89,11 +98,22 @@ async def simple_chat_node(state: AgentState, config: RunnableConfig) -> dict:
         c = chunk.get("content", "")
         if c:
             full_content += c
-            if queue:
-                queue.put_nowait({"type": "content_token", "delta": c})
 
     content = full_content or ""
+    final_guard = Guardian().check_final_answer(content)
+    final_event = emit_guardian_event(
+        stage="final_answer",
+        result=final_guard,
+        trace_context=trace_context,
+        stream_queue=queue,
+    )
+    if not final_guard.allowed:
+        content = final_guard.sanitized_text or "抱歉，最终答案被 Guardian 安全模块拦截。"
+    elif final_guard.sanitized_text:
+        content = final_guard.sanitized_text
+    await _stream_content(queue, content)
     return {
         "final_report": content,
         "messages": [{"role": "assistant", "content": content}],
+        "guardian_events": [final_event.model_dump()],
     }

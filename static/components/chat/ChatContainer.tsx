@@ -43,6 +43,7 @@ function backendMsgsToChat(msgs: BackendMsg[]): ChatMessageType[] {
       toolCalls: [],
       tasks: [],
       memoryHits: [],
+      guardianEvents: [],
       status: "done",
     } satisfies AiMessage;
   });

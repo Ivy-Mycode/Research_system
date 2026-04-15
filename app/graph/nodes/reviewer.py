@@ -9,8 +9,32 @@ from app.services.retrieval_context import (
     build_retrieval_context_block,
     retrieve_evidence_for_prompt,
 )
+from app.security import Guardian, emit_guardian_event
 
 logger = logging.getLogger(__name__)
+
+
+async def _stream_content(queue, content: str, chunk_size: int = 80) -> None:
+    if not queue:
+        return
+    for i in range(0, len(content), chunk_size):
+        queue.put_nowait({"type": "content_token", "delta": content[i:i + chunk_size]})
+        await asyncio.sleep(0)
+
+
+def _apply_final_guard(content: str, trace_context: TraceContext | None, queue) -> tuple[str, dict]:
+    guard = Guardian().check_final_answer(content)
+    event = emit_guardian_event(
+        stage="final_answer",
+        result=guard,
+        trace_context=trace_context,
+        stream_queue=queue,
+    )
+    if not guard.allowed:
+        return guard.sanitized_text or "抱歉，最终答案被 Guardian 安全模块拦截。", event.model_dump()
+    if guard.sanitized_text:
+        return guard.sanitized_text, event.model_dump()
+    return content, event.model_dump()
 
 
 def _build_failure_summary(tasks: dict) -> str:
@@ -77,14 +101,12 @@ async def reviewer_node(state: AgentState, config: RunnableConfig) -> dict:
     if failed_tasks:
         logger.warning(f"⚠️ [Reviewer] 检测到 {len(failed_tasks)} 个失败任务，生成错误总结")
         content = _build_failure_summary(tasks)
-        if queue:
-            chunk_size = 80
-            for i in range(0, len(content), chunk_size):
-                queue.put_nowait({"type": "content_token", "delta": content[i:i + chunk_size]})
-                await asyncio.sleep(0)
+        content, guardian_event = _apply_final_guard(content, trace_context, queue)
+        await _stream_content(queue, content)
         return {
             "final_report": content,
             "messages": [{"role": "assistant", "content": content}],
+            "guardian_events": [guardian_event],
         }
 
     task_results = state.get("task_results") or {}
@@ -102,12 +124,8 @@ async def reviewer_node(state: AgentState, config: RunnableConfig) -> dict:
 
     if len(results) == 1:
         content = results[0]
-        if queue:
-            # 分块推送（避免单次推送过大内容）
-            chunk_size = 80
-            for i in range(0, len(content), chunk_size):
-                queue.put_nowait({"type": "content_token", "delta": content[i:i + chunk_size]})
-                await asyncio.sleep(0)  # 让事件循环有机会调度 _drain
+        content, guardian_event = _apply_final_guard(content, trace_context, queue)
+        await _stream_content(queue, content)
     else:
         combined = "\n\n---\n\n".join(results)
         retrieved_evidence = await retrieve_evidence_for_prompt(
@@ -140,11 +158,12 @@ async def reviewer_node(state: AgentState, config: RunnableConfig) -> dict:
             c = chunk.get("content", "")
             if c:
                 full_content += c
-                if queue:
-                    queue.put_nowait({"type": "content_token", "delta": c})
         content = full_content or combined
+        content, guardian_event = _apply_final_guard(content, trace_context, queue)
+        await _stream_content(queue, content)
 
     return {
         "final_report": content,
         "messages": [{"role": "assistant", "content": content}],
+        "guardian_events": [guardian_event],
     }

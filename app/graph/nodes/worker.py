@@ -18,6 +18,7 @@ from app.services.retrieval_context import (
     build_retrieval_context_block,
     retrieve_evidence_for_prompt,
 )
+from app.security import Guardian, emit_guardian_event
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,8 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
     trace_context = state.get("trace_context")
     if trace_context is None and isinstance(trace_payload, dict) and trace_payload.get("trace_id"):
         trace_context = TraceContext(**trace_payload)
+    guardian = Guardian()
+    guardian_events: list[dict] = []
 
     tasks = state.get("tasks", {})
     task_id = state.get("current_task_id", "")
@@ -260,6 +263,7 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
                                     "current_task_id": task_id,
                                     "tasks": {task_id: task},
                                     "tool_history": collected_tool_calls,
+                                    "guardian_events": guardian_events,
                                     "messages": [{"role": "assistant", "content": f"任务挂起需要补充信息：\n{reason}"}],
                                     "final_report": f"为了继续完成任务，我需要您补充以下信息：\n{reason}",
                                 }
@@ -267,7 +271,25 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
                     except (json.JSONDecodeError, ValueError):
                         pass  # 正常文本内容，不是信号
                 # ── 正常完成 ─────────────────────────────────────────────────
-                task.result = raw_content
+                worker_output_guard = guardian.check_tool_output("worker_output", raw_content)
+                worker_output_event = emit_guardian_event(
+                    stage="tool_output",
+                    result=worker_output_guard,
+                    trace_context=trace_context,
+                    stream_queue=stream_queue,
+                )
+                guardian_events.append(worker_output_event.model_dump())
+                if not worker_output_guard.allowed:
+                    task.status = "failed"
+                    task.error = "Guardian blocked worker output: " + "；".join(worker_output_guard.reasons)
+                    return {
+                        "current_task_id": task_id,
+                        "tasks": {task_id: task},
+                        "tool_history": collected_tool_calls,
+                        "guardian_events": guardian_events,
+                    }
+
+                task.result = worker_output_guard.sanitized_text or raw_content
                 logger.info(f"✅ [Worker] 任务 {task_id} 第 {round_idx + 1} 轮完成，无需调用工具")
                 break
 
@@ -289,6 +311,7 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
                     "current_task_id": task_id,
                     "tasks": {task_id: task},
                     "tool_history": collected_tool_calls,
+                    "guardian_events": guardian_events,
                 }
 
             logger.info(f"🔧 [Worker] 第 {round_idx + 1} 轮，LLM 请求调用 {len(tool_calls)} 个工具")
@@ -337,13 +360,23 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
                     task.status = "failed"
                     task.error = f"等待用户确认超时（{HITL_TIMEOUT}秒），任务已取消"
                     logger.error(f"⏱️ [Worker] HITL 超时，任务 {task_id} 取消")
-                    return {"current_task_id": task_id, "tasks": {task_id: task}, "tool_history": collected_tool_calls}
+                    return {
+                        "current_task_id": task_id,
+                        "tasks": {task_id: task},
+                        "tool_history": collected_tool_calls,
+                        "guardian_events": guardian_events,
+                    }
 
                 if not approved:
                     task.status = "failed"
                     task.error = "用户取消了操作，任务未执行"
                     logger.info(f"🚫 [Worker] 任务 {task_id} 被用户取消")
-                    return {"current_task_id": task_id, "tasks": {task_id: task}, "tool_history": collected_tool_calls}
+                    return {
+                        "current_task_id": task_id,
+                        "tasks": {task_id: task},
+                        "tool_history": collected_tool_calls,
+                        "guardian_events": guardian_events,
+                    }
 
                 logger.info(f"✅ [Worker] 用户确认，继续执行任务 {task_id}")
             # ── End HITL ─────────────────────────────────────────────────────
@@ -359,6 +392,30 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
                     arguments = {}
 
                 logger.info(f"   ▶ 调用工具: {tool_name}  参数: {arguments}")
+                local_guardian_events: list[dict] = []
+                tool_call_guard = guardian.check_tool_call(
+                    tool_name=tool_name,
+                    tool_args=arguments,
+                    context=task.description,
+                )
+                tool_call_event = emit_guardian_event(
+                    stage="tool_call",
+                    result=tool_call_guard,
+                    trace_context=trace_context,
+                    stream_queue=stream_queue,
+                )
+                local_guardian_events.append(tool_call_event.model_dump())
+                if not tool_call_guard.allowed:
+                    tool_output = "Guardian 已阻断高风险工具调用：" + "；".join(tool_call_guard.reasons)
+                    logger.warning(f"   🛡️ 工具 [{tool_name}] 被 Guardian 阻断: {tool_call_guard.reasons}")
+                    return {
+                        "tc": tc,
+                        "tool_name": tool_name,
+                        "arguments": arguments,
+                        "output": tool_output,
+                        "guardian_events": local_guardian_events,
+                    }
+
                 try:
                     # 添加超时控制，避免单个工具卡住太久
                     tool_result = await asyncio.wait_for(
@@ -374,11 +431,26 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
                     tool_output = f"工具调用失败: {e}"
                     logger.error(f"   ❌ 工具 [{tool_name}] 失败: {e}")
 
+                tool_output_guard = guardian.check_tool_output(tool_name, tool_output)
+                tool_output_event = emit_guardian_event(
+                    stage="tool_output",
+                    result=tool_output_guard,
+                    trace_context=trace_context,
+                    stream_queue=stream_queue,
+                )
+                local_guardian_events.append(tool_output_event.model_dump())
+                if not tool_output_guard.allowed:
+                    tool_output = tool_output_guard.sanitized_text or "[Guardian 已移除高风险工具输出]"
+                    logger.warning(f"   🛡️ 工具 [{tool_name}] 输出被 Guardian 拦截")
+                elif tool_output_guard.sanitized_text:
+                    tool_output = tool_output_guard.sanitized_text
+
                 return {
                     "tc": tc,
                     "tool_name": tool_name,
                     "arguments": arguments,
-                    "output": tool_output
+                    "output": tool_output,
+                    "guardian_events": local_guardian_events,
                 }
 
             # 并行执行所有工具调用
@@ -389,6 +461,7 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
 
             # 收集结果并构建消息
             for tr in tool_results:
+                guardian_events.extend(tr.get("guardian_events", []))
                 # 存储到 tool_history 时截断为 400 字符（用于日志/状态）
                 collected_tool_calls.append(ToolCall(
                     task_id=task_id,
@@ -416,13 +489,13 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
             task.status = "failed"
             task.error = f"超过最大工具调用轮数 ({MAX_TOOL_ROUNDS})，任务未能完成"
             logger.error(f"❌ [Worker] 任务 {task_id} 超过最大轮数，标记为失败")
-            return {"current_task_id": task_id, "tasks": {task_id: task}}
+            return {"current_task_id": task_id, "tasks": {task_id: task}, "guardian_events": guardian_events}
 
         if not task.result or not task.result.strip():
             task.status = "failed"
             task.error = "模型返回空内容，任务未能完成"
             logger.error(f"❌ [Worker] 任务 {task_id} 模型返回空内容，标记为失败")
-            return {"current_task_id": task_id, "tasks": {task_id: task}}
+            return {"current_task_id": task_id, "tasks": {task_id: task}, "guardian_events": guardian_events}
 
         task.status = "completed"
         logger.info(f"✅ [Worker] 任务 {task_id} 执行完成，结果: {str(task.result)[:120]}")
@@ -445,9 +518,10 @@ async def worker_node(state: AgentState, config: RunnableConfig) -> dict:
             "tool_history": collected_tool_calls,
             "task_results": {task_id: task.result or ""},
             "ready_tasks": newly_ready,   # 解锁的下游任务
+            "guardian_events": guardian_events,
         }
     except Exception as e:
         task.status = "failed"
         task.error = str(e)
         logger.error(f"❌ [Worker] 执行任务 {task_id} 失败: {e}", exc_info=True)
-        return {"current_task_id": task_id, "tasks": {task_id: task}}
+        return {"current_task_id": task_id, "tasks": {task_id: task}, "guardian_events": guardian_events}

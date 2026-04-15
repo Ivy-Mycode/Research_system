@@ -96,6 +96,9 @@ class AgentState(TypedDict, total=False):
     # ── 工具调用日志（worker 每次调用工具后追加）
     tool_history: Annotated[List[Any], concat_lists]
 
+    # ── Guardian 安全检查事件（用于日志 / trace / 前端展示）
+    guardian_events: Annotated[List[Any], concat_lists]
+
     # ── 任务执行结果（task_id → LLM 综合回答，reviewer 汇总用）
     task_results: Annotated[Dict[str, Any], merge_dicts]
 
